@@ -141,8 +141,8 @@ SYSTEM_PROMPT = (
     "If the excerpts do not contain enough information, say so plainly instead of guessing. "
     "Be concise and technical. Use markdown, and fenced code blocks for code."
 )
-MAX_CONTEXT_CHARS = 18000
-MAX_CHUNK_CHARS = 3500
+MAX_CONTEXT_CHARS = 12000  # keeps prompt + answer under Groq free-tier 8k tokens/min
+MAX_CHUNK_CHARS = 3000
 
 @app.get("/health")
 def health(): return {"status": "ok"}
@@ -301,7 +301,7 @@ def chat(repository_id: str, request: ChatRequest, user: User = Depends(current_
                         {"role": "user", "content": f"Repository: {repo.name}\n\nExcerpts:\n{context}\n\nQuestion: {question}"},
                     ],
                     temperature=0.2,
-                    max_tokens=2048,
+                    max_tokens=1024,
                     stream=True,
                 )
                 think = _ThinkFilter()
