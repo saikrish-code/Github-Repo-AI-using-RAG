@@ -57,8 +57,13 @@ def create_repository(payload: RepoCreate, user: User = Depends(current_user), d
         return existing
     repo = Repository(owner_id=user.id, url=url, name=match.group(2), default_branch=payload.branch or "main")
     db.add(repo); db.commit(); db.refresh(repo)
+<<<<<<< Updated upstream
     try: index_repository.delay(repo.id)
     except Exception: pass
+=======
+    dispatch_indexing(repo.id, background_tasks)
+    db.refresh(repo)
+>>>>>>> Stashed changes
     return repo
 
 @app.get("/api/v1/repositories/{repository_id}", response_model=RepoOut)

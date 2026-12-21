@@ -1,0 +1,7 @@
+.env
+reposage.db
+eval/
+tests/
+.pytest_cache/
+__pycache__/
+.env.local
