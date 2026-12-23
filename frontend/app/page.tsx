@@ -1,6 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { Fragment, FormEvent, useEffect, useRef, useState } from "react";
+import { Answer, Citation, lineRange, sourceUrl } from "./answer";
+import { Preview } from "./preview";
 
 const api = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
@@ -8,18 +10,12 @@ type Repo = {
   id: string;
   name: string;
   url: string;
+  default_branch: string;
   status: string;
   stats: {
     chunks?: number;
     languages?: Record<string, number>;
   };
-};
-
-type Citation = {
-  path: string;
-  start_line: number;
-  end_line: number;
-  symbol?: string | null;
 };
 
 type ChatMessage = {
@@ -40,14 +36,14 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [adding, setAdding] = useState(false);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
+  // Follow the answer as it streams, unless the reader has scrolled up.
   useEffect(() => {
-    scrollToBottom();
+    const el = historyRef.current;
+    if (el && followRef.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   useEffect(() => {
@@ -73,7 +69,7 @@ export default function Home() {
       if (!r.ok) {
         setError(
           isRegistering
-            ? "Could not create account. Please use a valid email and a password of at least 10 characters."
+            ? "Could not create the account. Use an email that is not registered yet and a password of at least 10 characters."
             : "Sign in failed. Check your email and password."
         );
         return;
@@ -86,7 +82,7 @@ export default function Home() {
       } catch {}
       loadRepos(data.access_token);
     } catch {
-      setError("Cannot reach backend server. Please verify the API is running.");
+      setError("Cannot reach the API. Check that the backend is running.");
     } finally {
       setLoading(false);
     }
@@ -121,8 +117,9 @@ export default function Home() {
 
   async function addRepo(e: FormEvent) {
     e.preventDefault();
-    if (!url.trim()) return;
+    if (!url.trim() || adding) return;
     setError("");
+    setAdding(true);
     try {
       const r = await fetch(`${api}/repositories`, {
         method: "POST",
@@ -136,11 +133,13 @@ export default function Home() {
         setUrl("");
         loadRepos();
       } else {
-        const errText = await r.text();
-        setError(errText || "Failed to register repository.");
+        const body = await r.json().catch(() => null);
+        setError(typeof body?.detail === "string" ? body.detail : "Enter a public URL like https://github.com/owner/repo");
       }
     } catch {
-      setError("Network error while adding repository.");
+      setError("Cannot reach the API. The repository was not added.");
+    } finally {
+      setAdding(false);
     }
   }
 
@@ -165,6 +164,7 @@ export default function Home() {
 
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setQuestion("");
+    followRef.current = true;
     setLoading(true);
 
     try {
@@ -183,7 +183,7 @@ export default function Home() {
           return;
         }
         const errJson = await r.json().catch(() => null);
-        updateLast((m) => ({ ...m, content: `Error (${r.status}): ${errJson?.detail || "Failed to get response from server."}` }));
+        updateLast((m) => ({ ...m, content: `Error (${r.status}): ${errJson?.detail || "the API did not return an answer"}` }));
         return;
       }
       const reader = r.body?.getReader();
@@ -214,7 +214,7 @@ export default function Home() {
         }
       }
     } catch {
-      updateLast((m) => ({ ...m, content: m.content ? m.content + "\n\n_Connection interrupted._" : "Error receiving chat response from server." }));
+      updateLast((m) => ({ ...m, content: m.content ? m.content + "\n\nConnection interrupted" : "The connection to the API failed. Ask again." }));
     } finally {
       setLoading(false);
     }
@@ -230,401 +230,242 @@ export default function Home() {
     setMessages([]);
   }
 
-  function renderInline(text: string) {
-    return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((chunk, cIdx) => {
-      if (chunk.startsWith("**") && chunk.endsWith("**") && chunk.length > 4) {
-        return <strong key={cIdx} style={{ fontWeight: 700, color: "var(--text-primary)" }}>{chunk.slice(2, -2)}</strong>;
-      }
-      if (chunk.startsWith("`") && chunk.endsWith("`") && chunk.length > 2) {
-        return <code key={cIdx} style={{ fontFamily: "var(--font-mono)", fontSize: "12.5px", background: "#f1f5f9", padding: "1px 5px", borderRadius: "4px" }}>{chunk.slice(1, -1)}</code>;
-      }
-      return chunk;
-    });
-  }
-
-  function formatContent(content: string) {
-    if (!content) return <span style={{ color: "var(--text-muted)", fontStyle: "italic" }}>Thinking...</span>;
-    const parts = content.split(/(```[\s\S]*?```)/g);
-    return parts.map((part, index) => {
-      if (part.startsWith("```") && part.endsWith("```")) {
-        const codeLines = part.slice(3, -3).trim().split("\n");
-        const code = codeLines[0].includes(" ") || (codeLines[0].length < 15 && !codeLines[0].includes("=")) ? codeLines.slice(1).join("\n") : codeLines.join("\n");
-        return (
-          <pre key={index} style={{ background: "#15161a", color: "#e2e8f0", padding: "14px", borderRadius: "12px", overflowX: "auto", fontFamily: "var(--font-mono)", fontSize: "13px", margin: "10px 0", border: "1px solid #2d3139" }}>
-            <code>{code || part.slice(3, -3)}</code>
-          </pre>
-        );
-      }
-      const lines = part.split("\n");
-      return (
-        <div key={index} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          {lines.map((line, lIdx) => {
-            if (line.startsWith("### ")) {
-              return <h3 key={lIdx} style={{ fontSize: "16px", fontWeight: 700, margin: "8px 0 4px", color: "var(--text-primary)" }}>{line.replace("### ", "")}</h3>;
-            }
-            if (line.startsWith("#### ")) {
-              return <h4 key={lIdx} style={{ fontSize: "14.5px", fontWeight: 600, margin: "6px 0 2px", color: "var(--text-primary)" }}>{line.replace("#### ", "")}</h4>;
-            }
-            if (/^#{1,2} /.test(line)) {
-              return <h3 key={lIdx} style={{ fontSize: "16px", fontWeight: 700, margin: "8px 0 4px", color: "var(--text-primary)" }}>{line.replace(/^#{1,2} /, "")}</h3>;
-            }
-            if (/^\s*[-*] /.test(line)) {
-              return <li key={lIdx} style={{ marginLeft: "18px", fontSize: "14px", color: "var(--text-primary)" }}>{renderInline(line.replace(/^\s*[-*] /, ""))}</li>;
-            }
-            if (line.startsWith("| ") && line.endsWith(" |")) {
-              return <div key={lIdx} style={{ fontFamily: "var(--font-mono)", fontSize: "12.5px", background: "#f8fafc", padding: "4px 8px", borderRadius: "6px", margin: "2px 0", border: "1px solid var(--border-subtle)" }}>{line}</div>;
-            }
-            return <p key={lIdx} style={{ margin: "2px 0", lineHeight: "1.6", color: "var(--text-primary)" }}>{renderInline(line)}</p>;
-          })}
-        </div>
-      );
-    });
-  }
+  const errorNote = error && <p className="error" role="alert">{error}</p>;
 
   if (!token) {
     return (
-      <main className="auth-container">
-        <div className="auth-shell">
-          <section className="auth-hero">
-            <div className="auth-brand-badge">
-              <span>REPO SAGE</span>
-            </div>
-            <h1>
-              Know your codebase <br />
-              <span>like its author.</span>
-            </h1>
-            <p>
-              AI-powered repository intelligence with AST-aware symbol indexing,
-              hybrid reciprocal-rank search, and verified citations.
-            </p>
-          </section>
-
-          <form onSubmit={authenticate} className="auth-card">
-            <div className="auth-card-header">
-              <span className="eyebrow">WORKSPACE ACCESS</span>
-              <h2>{isRegistering ? "Create your account" : "Welcome back"}</h2>
-              <p>Sign in to index repositories and run semantic code queries.</p>
-            </div>
-
-            <div className="segmented-tab-bar">
-              <button
-                type="button"
-                className={!isRegistering ? "active" : ""}
-                onClick={() => {
-                  setIsRegistering(false);
-                  setError("");
-                }}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                className={isRegistering ? "active" : ""}
-                onClick={() => {
-                  setIsRegistering(true);
-                  setError("");
-                }}
-              >
-                Create Account
-              </button>
-            </div>
-
-            {error && <div className="error-banner">{error}</div>}
-
-            <div className="form-group">
-              <label htmlFor="email">Email address</label>
-              <input
-                id="email"
-                placeholder="name@company.com"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="password">Password (10+ characters)</label>
-              <input
-                id="password"
-                placeholder="Enter secure password"
-                type="password"
-                minLength={10}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
-
-            <div className="form-actions">
-              <button className="btn-tactile-dark" type="submit" disabled={loading}>
-                {loading ? "Processing..." : isRegistering ? "Create Account" : "Continue"}
-              </button>
-
-              <button
-                type="button"
-                className="btn-tactile-light"
-                onClick={() => {
-                  setEmail("demo@example.com");
-                  setPassword("demopassword123");
-                  setIsRegistering(false);
-                }}
-              >
-                Fill Demo Credentials
-              </button>
-            </div>
-
-            <div className="demo-helper">
-              <span>Ready credentials: demo@example.com</span>
-              <span className="pill-badge ready">Active</span>
-            </div>
-          </form>
+      <main className="auth">
+        <div className="auth-intro">
+          <p className="wordmark">RepoSage</p>
+          <h1>Ask a repository, get the file and line</h1>
+          <p className="lede">
+            RepoSage indexes a public GitHub repository and answers questions about it, citing the lines each answer came from
+          </p>
         </div>
+
+        <Preview />
+
+        <form onSubmit={authenticate} className="auth-form">
+          <div className="tabs">
+            {[false, true].map((register) => (
+              <button
+                key={String(register)}
+                type="button"
+                aria-pressed={isRegistering === register}
+                onClick={() => {
+                  setIsRegistering(register);
+                  setError("");
+                }}
+              >
+                {register ? "Create account" : "Sign in"}
+              </button>
+            ))}
+          </div>
+
+          {errorNote}
+
+          <div className="field">
+            <label htmlFor="email">Email</label>
+            <input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          </div>
+
+          <div className="field">
+            <label htmlFor="password">Password</label>
+            <input
+              id="password"
+              type="password"
+              autoComplete={isRegistering ? "new-password" : "current-password"}
+              aria-describedby="password-hint"
+              minLength={10}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <span id="password-hint" className="hint">At least 10 characters</span>
+          </div>
+
+          <div className="stack">
+            <button className="btn primary" type="submit" disabled={loading}>
+              {loading ? "Working" : isRegistering ? "Create account" : "Sign in"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setEmail("demo@example.com");
+                setPassword("demopassword123");
+                setIsRegistering(false);
+              }}
+            >
+              Fill in demo account
+            </button>
+          </div>
+        </form>
       </main>
     );
   }
 
+  const ready = active?.status === "ready";
+  const chunkCount = (r: Repo) => `${(r.stats?.chunks ?? 0).toLocaleString("en-US")} chunks`;
+
   return (
     <main className="shell">
       <aside className="sidebar">
-        <div className="sidebar-top">
-          <div className="sidebar-brand">
-            <div className="brand-name">RepoSage</div>
-            <span className="brand-tag">v1.0</span>
-          </div>
+        <p className="wordmark">RepoSage</p>
 
-          <div className="sidebar-section-header">
-            <span>YOUR REPOSITORIES</span>
-            <span className="pill-badge">{repos.length}</span>
+        <div className="side-group">
+          <h2 className="side-label">Repositories <span>{repos.length}</span></h2>
+          {repos.length === 0 && <p className="hint">None yet. Add a public GitHub URL below.</p>}
+          <div className="repo-list">
+            {repos.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className="repo-row"
+                aria-current={active?.id === r.id}
+                disabled={loading}
+                onClick={() => {
+                  if (active?.id === r.id) return;
+                  setActive(r);
+                  setMessages([]);
+                }}
+              >
+                <span className="repo-name">{r.name}</span>
+                <span className={`repo-meta ${r.status}`}>{r.status === "ready" ? chunkCount(r) : r.status}</span>
+              </button>
+            ))}
           </div>
-
-          <div className="sidebar-repos-list">
-            {repos.length === 0 ? (
-              <p style={{ fontSize: "13px", color: "var(--text-muted)", padding: "8px" }}>
-                No repositories registered yet. Add a public GitHub URL below.
-              </p>
-            ) : (
-              repos.map((r) => {
-                const isActive = active?.id === r.id;
-                return (
-                  <button
-                    key={r.id}
-                    className={`repo-card-btn ${isActive ? "active" : ""}`}
-                    onClick={() => {
-                      setActive(r);
-                      setMessages([]);
-                    }}
-                  >
-                    <div className="repo-card-info">
-                      <b>{r.name}</b>
-                      <span>{r.stats?.chunks ?? 0} code chunks</span>
-                    </div>
-                    <span className={`pill-badge ${r.status}`}>{r.status}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          <form onSubmit={addRepo} className="add-repo-card">
-            <label htmlFor="repo-url">Ingest Public Repository</label>
-            <input
-              id="repo-url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://github.com/org/repo"
-            />
-            <button className="btn-tactile-dark" type="submit">
-              Start Indexing
-            </button>
-          </form>
         </div>
 
-        <div className="sidebar-footer">
-          <div className="user-profile-badge">
-            <div className="user-avatar">{email.charAt(0).toUpperCase()}</div>
-            <div className="user-details">
-              <span>{email}</span>
-            </div>
-          </div>
-          <button className="btn-tactile-light" type="button" onClick={handleSignOut} style={{ padding: "8px 14px", fontSize: "12px" }}>
-            Sign Out
-          </button>
+        <form onSubmit={addRepo} className="side-group add-repo">
+          <label className="side-label" htmlFor="repo-url">Add a repository</label>
+          <input id="repo-url" type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo" />
+          <button className="btn" type="submit" disabled={adding || !url.trim()}>{adding ? "Indexing" : "Index repository"}</button>
+          {errorNote}
+        </form>
+
+        <div className="account">
+          <span title={email}>{email}</span>
+          <button className="text-btn" type="button" onClick={handleSignOut}>Sign out</button>
         </div>
       </aside>
 
-      <section className="workspace-content">
-        {active ? (
+      <section className="workspace">
+        {!active ? (
+          <div className="empty">
+            <h1>No repository selected</h1>
+            <p>Paste a public GitHub URL in the sidebar. Once it is indexed you can ask about its code.</p>
+          </div>
+        ) : (
           <>
-            <header className="workspace-header-island">
-              <div className="header-meta">
-                <div className="header-status-strip">
-                  <span className={`pill-badge ${active.status}`}>
-                    {active.status === "ready" ? "Live & Ready" : `Status: ${active.status}`}
-                  </span>
-                  <span className="eyebrow">URL: {active.url}</span>
-                </div>
-                <h1>{active.name}</h1>
-                <p>
-                  {active.stats?.chunks ?? 0} indexed AST chunks ·{" "}
-                  {Object.keys(active.stats?.languages ?? {}).join(", ") || "Analyzing languages…"}
-                </p>
-              </div>
-
+            <header className="repo-header">
+              <h1>{active.name}</h1>
+              <a href={active.url} target="_blank" rel="noreferrer">{active.url.replace(/^https?:\/\//, "")}</a>
+              <span className="langs">{ready ? Object.keys(active.stats?.languages ?? {}).join(", ") : active.status}</span>
               <div className="header-actions">
-                <button
-                  className="btn-tactile-light"
-                  onClick={() => loadRepos()}
-                  type="button"
-                >
-                  Refresh
-                </button>
+                <button className="text-btn" type="button" onClick={() => loadRepos()}>Refresh</button>
                 {messages.length > 0 && (
-                  <button
-                    className="btn-tactile-light"
-                    onClick={() => setMessages([])}
-                    type="button"
-                  >
-                    Clear Chat
-                  </button>
+                  <button className="text-btn" type="button" disabled={loading} onClick={() => setMessages([])}>Clear chat</button>
                 )}
               </div>
             </header>
 
-            <div className="chat-canvas">
-              <div className="chat-history">
-                {active.status !== "ready" ? (
-                  <div className="empty-canvas-state">
-                    <h2>Indexing in progress</h2>
-                    <p>
-                      The repository is currently being cloned and analyzed with AST symbol parsing.
-                      Chat questions will automatically unlock when indexing completes.
-                    </p>
-                    <button className="btn-tactile-light" onClick={() => loadRepos()}>
-                      Check Status
-                    </button>
+            <div
+              className="history"
+              ref={historyRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              }}
+            >
+              {active.status === "failed" ? (
+                <div className="empty">
+                  <h2>Indexing failed</h2>
+                  <p>Check that the repository is public, then add the same URL again to retry.</p>
+                </div>
+              ) : !ready ? (
+                <div className="empty">
+                  <h2>Indexing {active.name}</h2>
+                  <p>The files are being downloaded and split into chunks. You can ask questions as soon as this finishes.</p>
+                  <button className="btn" type="button" onClick={() => loadRepos()}>Check status</button>
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="empty">
+                  <h2>Ask about {active.name}</h2>
+                  <p>Answers cite the files and lines they came from. Start with one of these or write your own.</p>
+                  <div className="prompts">
+                    {[
+                      "Where is authentication implemented?",
+                      "Explain the high-level architecture",
+                      "Show all API route declarations",
+                      "How is the database session managed?",
+                    ].map((promptText) => (
+                      <button key={promptText} type="button" onClick={() => ask(undefined, promptText)}>{promptText}</button>
+                    ))}
                   </div>
-                ) : messages.length === 0 ? (
-                  <div className="empty-canvas-state">
-                    <h2>Ask about {active.name}</h2>
-                    <p>
-                      Query the codebase using reciprocal-rank fusion across full-text AST symbols
-                      and semantic vector embeddings.
-                    </p>
-
-                    <div className="sample-prompts">
-                      {[
-                        "Where is authentication implemented?",
-                        "Explain the high-level architecture",
-                        "Show all API route declarations",
-                        "How is database session managed?",
-                      ].map((promptText) => (
-                        <button
-                          key={promptText}
-                          type="button"
-                          className="prompt-pill-btn"
-                          onClick={() => ask(undefined, promptText)}
-                        >
-                          {promptText}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem", width: "100%" }}>
-                    {messages.map((m, idx) => (
-                      <div
-                        key={idx}
-                        style={{
-                          display: "flex",
-                          justifyContent: m.role === "user" ? "flex-end" : "flex-start",
-                          width: "100%",
-                        }}
-                      >
-                        {m.role === "user" ? (
-                          <div
-                            style={{
-                              background: "var(--tactile-dark-bg)",
-                              color: "#ffffff",
-                              padding: "12px 18px",
-                              borderRadius: "18px 18px 4px 18px",
-                              maxWidth: "75%",
-                              fontSize: "14.5px",
-                              boxShadow: "var(--tactile-dark-shadow)",
-                              wordBreak: "break-word",
+                </div>
+              ) : (
+                <div className="thread">
+                  {messages.map((m, idx) => {
+                    if (m.role === "user") return <h2 key={idx} className="question">{m.content}</h2>;
+                    const sources = m.citations ?? [];
+                    const link = (c: Citation) => sourceUrl(active.url, active.default_branch, c);
+                    return (
+                      <div key={idx} className="exchange">
+                        {m.content ? (
+                          <Answer
+                            content={m.content}
+                            linkFor={(n, from, to = from) => {
+                              const source = sources[n - 1];
+                              if (!source) return undefined;
+                              // Trust narrower line numbers only when they fall inside the cited chunk.
+                              const inside = from && to && from >= source.start_line && to <= source.end_line && from <= to;
+                              const c = inside ? { ...source, start_line: from, end_line: to } : source;
+                              return { href: link(c), label: `${c.path} ${lineRange(c)}` };
                             }}
-                          >
-                            {m.content}
-                          </div>
+                          />
                         ) : (
-                          <div
-                            style={{
-                              background: "var(--surface-muted)",
-                              border: "1px solid #e2e8f0",
-                              color: "var(--text-primary)",
-                              padding: "18px",
-                              borderRadius: "18px 18px 18px 4px",
-                              maxWidth: "85%",
-                              width: "100%",
-                              fontSize: "14.5px",
-                              boxShadow: "0 4px 16px rgba(0,0,0,0.03)",
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: "12px",
-                            }}
-                          >
-                            <div className="eyebrow">RepoSage Intelligence</div>
-                            {m.citations && m.citations.length > 0 && (
-                              <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingBottom: "10px", borderBottom: "1px solid #e2e8f0" }}>
-                                <span className="eyebrow">CITED SOURCES ({m.citations.length}):</span>
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                                  {m.citations.map((c, cIdx) => (
-                                    <span key={cIdx} className="pill-badge" style={{ fontSize: "11px", background: "#ffffff" }}>
-                                      <b>{c.path}</b>:{c.start_line}–{c.end_line} {c.symbol ? `(${c.symbol})` : ""}
+                          <p className="hint">{sources.length ? "Reading the sources" : "Searching the code"}</p>
+                        )}
+                        {sources.length > 0 && (
+                          <aside className="sources" aria-label="Sources">
+                            <h3>Sources</h3>
+                            <ol>
+                              {sources.map((c, n) => (
+                                <li key={n}>
+                                  <a href={link(c)} target="_blank" rel="noreferrer">
+                                    <span className="ref">[{n + 1}]</span>
+                                    <span className="source-path">
+                                      {c.path.split("/").map((part, i) => <Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</Fragment>)}
+                                      <span className="range">{lineRange(c)}{c.symbol ? ` ${c.symbol}` : ""}</span>
                                     </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            <div>{formatContent(m.content)}</div>
-                          </div>
+                                  </a>
+                                </li>
+                              ))}
+                            </ol>
+                          </aside>
                         )}
                       </div>
-                    ))}
-                    <div ref={messagesEndRef} />
-                  </div>
-                )}
-              </div>
-
-              <form onSubmit={ask} className="chat-form-bar">
-                <input
-                  disabled={active.status !== "ready" || loading}
-                  value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  placeholder={
-                    active.status === "ready"
-                      ? "Ask a technical question about this codebase…"
-                      : "Waiting for repository indexing to complete…"
-                  }
-                />
-                <button
-                  className="btn-tactile-dark"
-                  disabled={active.status !== "ready" || loading || !question.trim()}
-                  type="submit"
-                >
-                  {loading ? "Streaming…" : "Send Question"}
-                </button>
-              </form>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+
+            <form onSubmit={ask} className="composer">
+              <input
+                type="text"
+                aria-label={`Question about ${active.name}`}
+                disabled={!ready || loading}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder={ready ? `Ask about ${active.name}` : "Available once indexing finishes"}
+              />
+              <button className="btn primary" disabled={!ready || loading || !question.trim()} type="submit">
+                {loading ? "Answering" : "Ask"}
+              </button>
+            </form>
           </>
-        ) : (
-          <div className="empty-canvas-state" style={{ marginTop: "4rem" }}>
-            <h2>Select or Ingest a Repository</h2>
-            <p>
-              Paste a public GitHub repository link in the sidebar to extract AST symbols and enable
-              hybrid AI chat.
-            </p>
-          </div>
         )}
       </section>
     </main>

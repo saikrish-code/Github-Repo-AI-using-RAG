@@ -1,0 +1,5 @@
+node_modules
+.next
+.vercel
+# Without this file the browser calls /api/v1, which Next.js proxies to BACKEND_URL.
+.env.local

@@ -1,5 +1,19 @@
-# Developer guide
+# Development
 
-Run locally with Python 3.12 and Node 20, or use Docker Compose. The API creates tables at startup for the starter deployment. Production deployments should run Alembic migrations before the API.
+The [README](../README.md#run-it-locally) covers setup.
 
-`POST /api/v1/repositories` validates a public GitHub URL and queues indexing. Without a Celery worker, use the `POST /{id}/index` endpoint in a local process. The embedding and chat services degrade gracefully when no OpenAI key is configured, allowing metadata and keyword search tests to run offline.
+- Tables are created when the API starts. There are no migrations, so a changed model needs a new database or a manual change.
+- SQLite data lives in `backend/reposage.db`, whichever folder you start the API from.
+- If Redis is not reachable the first time a repository is added, indexing runs in the API process.
+- Without an LLM key, chat returns the matching code sections instead of a written answer.
+
+## Checks
+
+```bash
+cd backend && python -m pytest tests
+cd frontend && npx tsc --noEmit && npm run build
+```
+
+## Evaluation
+
+From `backend`, `python eval/generate_dataset.py` builds the question set and `python eval/run.py` scores it. Results are written to `backend/eval/results`.
